@@ -521,6 +521,7 @@ class EVControlCoordinator(DataUpdateCoordinator):
             deadline_pace_a = 0.0
             deadline_start_in_h = None
             deadline_why = ""
+            deadline_pressed = False
             if current_mode in ["auto", "auto-eco"] and seconds_until_auto_target is not None and ev_soc is not None:
                 time_until_target_hours = seconds_until_auto_target / 3600.0
                 time_needed_hours = calculate_charge_time_hours(
@@ -555,6 +556,7 @@ class EVControlCoordinator(DataUpdateCoordinator):
                     deadline_pace_a,
                     deadline_start_in_h,
                     deadline_why,
+                    deadline_pressed,
                 ) = plan_grid_deadline(
                     hours_until_deadline=time_until_target_hours,
                     energy_needed_kwh=self.ev_battery_capacity_kwh
@@ -692,6 +694,13 @@ class EVControlCoordinator(DataUpdateCoordinator):
                     target_label=target_time_str,
                     reference_current=self.config.get("automatic_charge_current", 15),
                     phase1_soc=phase1_soc if auto_phase1_active else None,
+                    # A charge that began because the cheap hours opened is not
+                    # the deadline closing in, and must not be described as it.
+                    tariff_start=(
+                        legacy_is_critical
+                        and not deadline_pressed
+                        and not auto_phase1_active
+                    ),
                     # So the card quotes the hour the charge will actually
                     # start, not the last hour the deadline would tolerate.
                     plan_start_at=(
@@ -1004,6 +1013,7 @@ class EVControlCoordinator(DataUpdateCoordinator):
                     f"{band_start_hour:.0f}-{band_end_hour:.0f}" if band_enabled else "off"
                 ),
                 "piano_scadenza": deadline_why,
+                "scadenza_stringe": deadline_pressed,
                 "passo_scadenza_a": round(deadline_pace_a, 1),
                 "parto_fra_h": (
                     round(deadline_start_in_h, 2) if deadline_start_in_h is not None else None

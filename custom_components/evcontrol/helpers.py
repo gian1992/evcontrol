@@ -424,7 +424,13 @@ def calculate_available_current(
             ev_soc, target_soc, ev_battery_capacity_kwh,
             automatic_charge_current, voltage, 100.0
         )
-        plan_charge_now, plan_pace_a, plan_start_in_h, plan_why = plan_grid_deadline(
+        (
+            plan_charge_now,
+            plan_pace_a,
+            plan_start_in_h,
+            plan_why,
+            _plan_pressed,
+        ) = plan_grid_deadline(
             hours_until_deadline=time_until_target_hours,
             energy_needed_kwh=ev_battery_capacity_kwh * (max(0.0, target_soc - ev_soc) / 100.0),
             voltage=voltage,
@@ -714,7 +720,7 @@ def plan_grid_deadline(
     band_end_hour: Optional[float] = None,
     pace_margin: float = 1.10,
     hours_at_reference: Optional[float] = None,
-) -> Tuple[float, float, Optional[float], str]:
+) -> Tuple[bool, float, Optional[float], str, bool]:
     """Decide when the grid takes over a deadline charge, and at what current.
 
     Two questions used to be answered in different places, by different rules,
@@ -759,16 +765,24 @@ def plan_grid_deadline(
             late. Falls back to the plain division when absent.
 
     Returns:
-        (charge_now, pace_amps, hours_until_start, reason). `pace_amps` is the
-        current to command when starting -- now if `charge_now`, otherwise at
-        `hours_until_start` -- so a caller can say what it is waiting to do.
+        (charge_now, pace_amps, hours_until_start, reason, deadline_pressed).
+
+        `pace_amps` is the current to command when starting -- now if
+        `charge_now`, otherwise at `hours_until_start` -- so a caller can say
+        what it is waiting to do.
+
+        `deadline_pressed` separates the two reasons a charge can start now: the
+        deadline leaves no more room, or the cheap hours have opened on a charge
+        that has to happen anyway. Both make the planner charge; only the first
+        is urgency, and reporting the second as urgency is how the card came to
+        say "la scadenza e' vicina" beside a slack of 5.7.
     """
     if energy_needed_kwh <= 0.0:
-        return False, 0.0, None, "obiettivo già raggiunto"
+        return False, 0.0, None, "obiettivo già raggiunto", False
     if voltage <= 0 or reference_current <= 0:
         return True, charger_max_current, 0.0, (
             "dati elettrici non validi, carico al massimo"
-        )
+        ), True
 
     wall_kwh = energy_needed_kwh / CHARGING_EFFICIENCY
     kw_per_amp = voltage / 1000.0
@@ -811,16 +825,31 @@ def plan_grid_deadline(
 
     start_in = max(0.0, latest_start_in)
     waiting_for_band = False
-    if band_wait is not None and latest_start_in > 0.0 and band_wait <= latest_start_in:
+    if band_wait is not None and latest_start_in > 0.0:
         # The band repeats every night, so there may be several openings before
         # the charge has to begin. Take the *last* one that still fits: cheap
         # hours are cheap on any night, and the later the start the more chance
         # the sun gets to make the charge unnecessary. Taking the first opening
         # instead is what made a Saturday night buy energy for a Wednesday
         # deadline.
-        nights = int((latest_start_in - band_wait) / 24.0)
-        start_in = band_wait + 24.0 * nights
-        waiting_for_band = True
+        #
+        # The openings come off the clock, not off `band_wait`. Inside the window
+        # `band_wait` is 0 -- correct for "how long until cheap hours", useless
+        # for phase, because 0 + 24k never lands on this evening's opening. That
+        # is what started a charge at 02:15 instead of waiting for 22:00.
+        next_open = (band_start_hour - now_hour) % 24.0
+        candidates = []
+        if band_wait <= 0.0:
+            # Already cheap: starting now is a real option, and the only one if
+            # no later opening fits before the charge has to begin.
+            candidates.append(0.0)
+        opening = next_open
+        while opening <= latest_start_in:
+            candidates.append(opening)
+            opening += 24.0
+        if candidates:
+            start_in = max(candidates)
+            waiting_for_band = start_in > 0.0
 
     # -- Starting now -------------------------------------------------------
     if start_in <= 0.0:
@@ -838,7 +867,7 @@ def plan_grid_deadline(
                 return False, pace, band_wait, (
                     f"aspetto la fascia economica fra {band_wait:.1f}h: "
                     f"da allora {pace:.0f}A bastano per la scadenza"
-                )
+                ), False
 
             pre_amps = reference_current * deficit_h / band_wait
             if pre_amps < charger_min_current:
@@ -849,7 +878,7 @@ def plan_grid_deadline(
                 return False, pace, band_wait, (
                     f"aspetto la fascia economica fra {band_wait:.1f}h: manca poco, "
                     f"meglio {pace:.0f}A in fascia che {charger_min_current:.0f}A adesso"
-                )
+                ), False
 
             # Capped at the reference: the leg before the band is the expensive
             # one, so it carries no more than the baseline and the band -- which
@@ -859,7 +888,7 @@ def plan_grid_deadline(
             return True, pre_amps, 0.0, (
                 f"{pre_amps:.0f}A adesso: la fascia da sola non basta, mi porto "
                 f"avanti {deficit_h:.1f}h di carica e dalle {band_start_hour:.0f} salgo"
-            )
+            ), True
 
         horizon = hours_until_deadline
         if band_wait is not None and now_hour is not None:
@@ -869,9 +898,18 @@ def plan_grid_deadline(
             if 0.0 < hours_to_close < horizon and h_ref_safe <= hours_to_close:
                 horizon = hours_to_close
         pace = amps_over(horizon)
+        # Pressed only if the deadline itself left no room. Starting because the
+        # cheap hours are open is not urgency, however much it looks alike here.
+        pressed = latest_start_in <= 0.0
         if band_wait is not None:
-            return True, pace, 0.0, f"fascia economica aperta, passo {pace:.0f}A"
-        return True, pace, 0.0, f"passo {pace:.0f}A per arrivare in orario"
+            if pressed:
+                return True, pace, 0.0, (
+                    f"fascia economica aperta e scadenza alle porte, passo {pace:.0f}A"
+                ), True
+            return True, pace, 0.0, (
+                f"fascia economica aperta, passo {pace:.0f}A"
+            ), False
+        return True, pace, 0.0, f"passo {pace:.0f}A per arrivare in orario", True
 
     # -- Waiting ------------------------------------------------------------
     pace = amps_over(hours_until_deadline - start_in)
@@ -883,10 +921,10 @@ def plan_grid_deadline(
         return False, pace, start_in, (
             f"aspetto la fascia economica {when}: "
             f"da allora {pace:.0f}A bastano per la scadenza"
-        )
+        ), False
     return False, pace, start_in, (
         f"posso partire fra {start_in:.1f}h a {pace:.0f}A e arrivare in orario"
-    )
+    ), False
 
 
 def is_charger_connected(charger_status: Optional[str]) -> bool:

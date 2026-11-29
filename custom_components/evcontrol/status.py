@@ -152,6 +152,7 @@ def _describe_action(
     charging_enabled: bool,
     ev_soc: Optional[float] = None,
     phase1_soc: Optional[float] = None,
+    tariff_start: bool = False,
 ) -> tuple:
     """Return (headline, detail) for the planner's current state."""
     amps = decision.amps
@@ -173,6 +174,11 @@ def _describe_action(
                    f"il sole.")
         elif batt_w > 100:
             why = f"Dal sole. Alla batteria di casa vanno {batt_w:.0f} W, in rete non va niente."
+        elif tariff_start:
+            # The same error AUTO phase 1 had: CRITICAL here is how the plan
+            # gets past the blockers, not a claim that time is short.
+            why = ("Carico da rete adesso perché siamo in fascia economica: "
+                   "l'energia che serve comunque costa meno a quest'ora.")
         elif decision.urgency == URGENCY_CRITICAL:
             why = ("Sole e rete insieme: la scadenza è vicina e il sole da solo non basta "
                    "più a farcela.")
@@ -447,6 +453,7 @@ def build_status(
     reference_current: float = 15.0,
     phase1_soc: Optional[float] = None,
     plan_start_at: Optional[datetime] = None,
+    tariff_start: bool = False,
 ) -> ChargeStatus:
     """Assemble the plain-language status from the planner's decision.
 
@@ -461,7 +468,7 @@ def build_status(
     try:
         headline, detail = _describe_action(
             now, decision, signals, cfg, state, mode, charging_enabled,
-            ev_soc=need.ev_soc, phase1_soc=phase1_soc,
+            ev_soc=need.ev_soc, phase1_soc=phase1_soc, tariff_start=tariff_start,
         )
         outlook, outlook_detail, grid_at, full_at, extra = _describe_outlook(
             now, decision, signals, need, cfg, target_label, reference_current,

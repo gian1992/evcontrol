@@ -1,5 +1,25 @@
 # EV Control - Changelog
 
+## Version 0.8.3
+
+### Fixed
+- **Being inside the cheap band was read as "start now".** 0.8.2 taught the plan
+  to take the *last* band opening that still fits, and took the arithmetic from
+  `hours_until_band_open`, which answers 0 while you are already inside the
+  window. Counting nights from that zero gives 0, 24, 48 hours and never lands
+  on this evening's opening. So at 02:15 on a Sunday, with a Monday 07:59
+  deadline 29.7 hours away and a latest useful start 23.8 hours away, it charged
+  at once instead of waiting for 22:00 — both cheap hours, but one of them gives
+  a whole day of sun the chance to make the charge unnecessary. The openings now
+  come off the clock, so being inside a window no longer erases the phase.
+- **A charge that started because energy was cheap was explained as a deadline
+  closing in.** The planner is forced into CRITICAL whenever the plan says
+  "charge now", since that is how the plan gets past the blockers; reported as
+  the same thing, the card said "la scadenza è vicina" beside a slack of 5.7.
+  The plan now reports which of the two it means, and the card says the charge
+  is running because the hours are cheap. AUTO phase 1 already had its own
+  branch for exactly this reason.
+
 ## Version 0.8.2
 
 ### Fixed
