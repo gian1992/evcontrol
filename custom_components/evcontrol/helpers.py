@@ -643,31 +643,63 @@ def calculate_available_current(
         reason = f"Normal mode: max(min {charger_min_current}A, surplus {surplus_current}A) = {available_amps}A{reservation_msg}"
     
     elif mode == "power":
-        # Maximum: battery + surplus + grid (respecting grid limit with safety margin)
-        # Grid capacity = (contract_A × voltage_V) - house_consumption - battery_discharge - safety_margin
-        available_power = 0
-        components = []
-        
-        # Add battery power only if SOC is above minimum threshold
-        if battery_soc > battery_min_soc:
-            available_power += battery_power
-            components.append(f"Battery {power_to_current_float(battery_power, voltage):.1f}A")
-        
-        # Add surplus
-        available_power += max(0, surplus)
-        components.append(f"Surplus {power_to_current_float(max(0, surplus), voltage):.1f}A")
-        
-        # Add grid up to limit, accounting for house consumption, safety margin, and battery available
-        # Available grid = (contract_A × voltage_V) - house_consumption - safety_margin + battery_available
-        available_grid_watts = max(0, grid_max_watts - house_consumption - safety_margin_watts + (battery_power or 0))
-        if available_grid_watts > 0:
-            available_power += available_grid_watts
-            components.append(f"Grid {power_to_current_float(available_grid_watts, voltage):.1f}A")
-        
-        available_amps = power_to_current(available_power, voltage)
+        # Everything the contract can give: the grid up to its limit, less the
+        # reserve, plus whatever the sun and the home battery are contributing.
+        #
+        #     car = limit - margin - house + pv + battery
+        #
+        # `surplus` is already pv - house, so the house cancels and the whole
+        # ceiling is one line. Writing it the long way is what broke this: the
+        # house was subtracted once inside `surplus` and again in a separate
+        # "available grid" term, so the car was charged for it twice and POWER
+        # came out weakest exactly when the house was busiest -- the opposite of
+        # what the mode is for. With 1733 W of house load it offered 15 A where
+        # the contract allowed 23.
+        #
+        # The battery had the mirror-image fault: counted on its own *and*
+        # inside that term, so above its SOC floor the mode claimed 5 kW of
+        # battery where 2.5 kW exists. Only the import clamp kept that off the
+        # contactor, which means POWER's own figure had stopped meaning
+        # anything.
+        #
+        # This is the same ceiling grid_import_cap_amps computes from the same
+        # inputs for every mode. Two formulas for one ceiling is how they came
+        # to disagree, so POWER now asks for that ceiling and lets the clamp
+        # confirm it rather than overrule it.
+        battery_w = (
+            max(0.0, battery_power or 0.0) if battery_soc > battery_min_soc else 0.0
+        )
+        available_power = grid_max_watts - safety_margin_watts + surplus + battery_w
+
+        grid_share = max(0.0, grid_max_watts - safety_margin_watts)
+        components = [f"Rete {power_to_current_float(grid_share, voltage):.1f}A"]
+        if surplus > 0:
+            components.append(f"Sole +{power_to_current_float(surplus, voltage):.1f}A")
+        elif surplus < 0:
+            # Not "negative sun": the house is drawing more than the roof makes,
+            # and the difference comes off what is left for the car.
+            components.append(
+                f"Casa oltre il sole {power_to_current_float(surplus, voltage):.1f}A"
+            )
+        if battery_w:
+            components.append(
+                f"Batteria {power_to_current_float(battery_w, voltage):+.1f}A"
+            )
+
+        available_amps = power_to_current(max(0.0, available_power), voltage)
         available_amps = min(available_amps, charger_max_current)
-        reason = f"Power mode: {' + '.join(components)} = {available_amps}A (max {charger_max_current}A, SOC={battery_soc:.0f}%, House={house_consumption:.0f}W)"
-    
+        # Below the charger's minimum there is no current to command, only a
+        # contactor closing on a setpoint the car ignores. grid_import_cap_amps
+        # collapses to zero here for the same reason, and the two must agree or
+        # the clamp ends up contradicting the mode one cycle later.
+        if available_amps < charger_min_current:
+            available_amps = 0.0
+        reason = (
+            f"Power mode: {' '.join(components)} = {available_amps}A "
+            f"(max {charger_max_current}A, casa {house_consumption:.0f}W, "
+            f"SOC batteria {battery_soc:.0f}%, riserva {safety_margin_watts:.0f}W)"
+        )
+
     else:
         available_amps = 0.0
         reason = f"Unknown mode: {mode}"

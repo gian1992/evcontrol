@@ -1,5 +1,32 @@
 # EV Control - Changelog
 
+## Version 0.8.4
+
+### Fixed
+- **POWER mode subtracted the house twice.** It added `max(0, surplus)` — which
+  is already PV minus the house — to a separate "available grid" term that
+  subtracted the house again, so the car was charged for the house load twice.
+  With 1733 W of house load the mode offered 15 A where the contract allowed 23:
+  POWER came out weakest exactly when the house was busiest, the opposite of
+  what the mode is for. The ceiling is now the one `grid_import_cap_amps`
+  already computes for every mode, so the mode and the import clamp give the
+  same answer instead of disagreeing a cycle apart.
+- **And the home battery twice over.** Above its SOC floor the battery was added
+  as its own term *and* inside that grid term, so the mode claimed 5 kW of
+  battery where 2.5 kW exists. The import clamp caught it, which is why it never
+  showed up as a tripped meter — only as a mode whose own numbers meant nothing.
+- **POWER could offer a current the charger cannot deliver.** With the house
+  eating most of the budget it returned 4 A, below the charger minimum; the
+  clamp then cut it to zero on the next cycle. It now collapses to zero itself,
+  for the same reason and at the same threshold.
+- The reason string called a negative surplus "Sole -17.8A". A roof does not
+  make negative sun; it now says the house is drawing more than the roof makes.
+
+### Added
+- `tests/test_power_mode.py`: POWER had no tests. Includes a 200-combination
+  sweep asserting the mode never asks for more than the clamp allows and never
+  puts imports past the budget.
+
 ## Version 0.8.3
 
 ### Fixed
